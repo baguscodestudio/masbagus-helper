@@ -81,21 +81,18 @@ module.exports = {
 			.filter((line) => line.includes(guild.name));
 
 		let totalExpectedWinners = 0;
-		const serverPrizeNames = [];
+		const serverPrizeSlots = [];
 		for (const line of serverPrizeLines) {
 			const m = line.match(/—\s*(\d+)x\s+(.+)$/);
 			if (m) {
-				totalExpectedWinners += parseInt(m[1], 10);
-				serverPrizeNames.push(`${m[1]}x ${m[2].trim()}`);
+				const count = parseInt(m[1], 10);
+				const name = m[2].trim();
+				totalExpectedWinners += count;
+				for (let i = 0; i < count; i++) {
+					serverPrizeSlots.push(`1x ${name}`);
+				}
 			}
 		}
-
-		const winPrizeText =
-			serverPrizeNames.length === 1
-				? `1x ${serverPrizeLines[0].match(/—\s*\d+x\s+(.+)$/)[1].trim()}`
-				: serverPrizeNames.length > 1
-					? serverPrizeNames.join(', ')
-					: prizeDisplay;
 
 		const descriptionMatch = desc.match(/\*\*Description:\*\* (.+)/);
 		const description = descriptionMatch?.[1] ?? null;
@@ -113,6 +110,14 @@ module.exports = {
 		const keepExisting = missingSlots > 0;
 		const winnersCount =
 			missingSlots > 0 ? missingSlots : existingWinnerIds.length || 1;
+
+		const activePrizeSlots = keepExisting
+			? serverPrizeSlots.slice(existingWinnerIds.length)
+			: serverPrizeSlots;
+		const winPrizeText =
+			activePrizeSlots.length > 0
+				? [...new Set(activePrizeSlots)].join(', ')
+				: prizeDisplay;
 
 		const hostMatch = desc.match(/\*\*Hosted by:\*\* (.+)/);
 		const hostText = hostMatch?.[1] ?? 'Unknown';
@@ -169,11 +174,20 @@ module.exports = {
 			? `-# Last reroll by ${interaction.user} — ${reason}`
 			: `-# Last reroll by ${interaction.user}`;
 
-		await channel.send(
-			`🎉 **Reroll!** Congratulations ${winners
-				.map((id) => `<@${id}>`)
-				.join(', ')}! You won **${winPrizeText}**!${reasonText}`,
-		);
+		if (activePrizeSlots.length > 0) {
+			for (let i = 0; i < winners.length; i++) {
+				const slotPrize = activePrizeSlots[i] ?? winPrizeText;
+				await channel.send(
+					`🎉 **Reroll!** Congratulations <@${winners[i]}>! You won **${slotPrize}**!${reasonText}`,
+				);
+			}
+		} else {
+			await channel.send(
+				`🎉 **Reroll!** Congratulations ${winners
+					.map((id) => `<@${id}>`)
+					.join(', ')}! You won **${winPrizeText}**!${reasonText}`,
+			);
+		}
 
 		const finalWinners = keepExisting
 			? [...existingWinnerIds, ...winners]

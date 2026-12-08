@@ -3,7 +3,10 @@ const {
 	EmbedBuilder,
 	MessageFlags,
 } = require('discord.js');
-const { pickEligibleWinners } = require('../utils/giveaway');
+const {
+	pickEligibleWinners,
+	fetchAllReactionUsers,
+} = require('../utils/giveaway');
 
 module.exports = {
 	data: new SlashCommandBuilder()
@@ -29,7 +32,7 @@ module.exports = {
 		),
 
 	async execute(interaction) {
-		const messageId = interaction.options.getString('message_id', true);
+		const messageId = interaction.options.getString('message_id', true).trim();
 		const specificWinner = interaction.options.getUser('winner');
 		const reason = interaction.options.getString('reason');
 
@@ -41,20 +44,15 @@ module.exports = {
 			return;
 		}
 
-		let giveawayMessage;
-		const currentChannel = interaction.channel;
+		let giveawayMessage = await interaction.channel?.messages
+			.fetch(messageId)
+			.catch(() => null);
 
-		try {
-			giveawayMessage = await currentChannel.messages.fetch(messageId);
-		} catch {
+		if (!giveawayMessage) {
 			const channels = guild.channels.cache.filter((ch) => ch.isTextBased());
 			for (const [, ch] of channels) {
-				try {
-					giveawayMessage = await ch.messages.fetch(messageId);
-					if (giveawayMessage) break;
-				} catch {
-					continue;
-				}
+				giveawayMessage = await ch.messages.fetch(messageId).catch(() => null);
+				if (giveawayMessage) break;
 			}
 		}
 
@@ -78,21 +76,44 @@ module.exports = {
 			/\*\*Prize:\*\*\s*([\s\S]*?)(?=\n\*\*(?:Description|Winners|Required Server|Ends|Hosted by):)/,
 		);
 		const prizeDisplay = prizeBlockMatch?.[1]?.trim() ?? 'Unknown';
-		const serverPrizeLine = prizeDisplay
+		const serverPrizeLines = prizeDisplay
 			.split('\n')
-			.find((line) => line.includes(guild.name));
-		const serverPrizeMatch = serverPrizeLine?.match(/—\s*\d+x\s+(.+)$/);
-		const winPrizeText = serverPrizeMatch
-			? `1x ${serverPrizeMatch[1].trim()}`
-			: prizeDisplay;
+			.filter((line) => line.includes(guild.name));
+
+		let totalExpectedWinners = 0;
+		const serverPrizeNames = [];
+		for (const line of serverPrizeLines) {
+			const m = line.match(/—\s*(\d+)x\s+(.+)$/);
+			if (m) {
+				totalExpectedWinners += parseInt(m[1], 10);
+				serverPrizeNames.push(`${m[1]}x ${m[2].trim()}`);
+			}
+		}
+
+		const winPrizeText =
+			serverPrizeNames.length === 1
+				? `1x ${serverPrizeLines[0].match(/—\s*\d+x\s+(.+)$/)[1].trim()}`
+				: serverPrizeNames.length > 1
+					? serverPrizeNames.join(', ')
+					: prizeDisplay;
+
 		const descriptionMatch = desc.match(/\*\*Description:\*\* (.+)/);
 		const description = descriptionMatch?.[1] ?? null;
-		const existingWinnerIds = [...desc.matchAll(/<@(\d+)>/g)].map((m) => m[1]);
-		const winnersMatch = desc.match(/\*\*Winners:\*\* (\d+)/);
-		const winnersCount = parseInt(
-			winnersMatch?.[1] ?? String(existingWinnerIds.length || 1),
-			10,
+
+		const winnersLineMatch = desc.match(/\*\*Winners:\*\* (.+)/);
+		const winnersLine = winnersLineMatch?.[1] ?? '';
+		const existingWinnerIds = [...winnersLine.matchAll(/<@(\d+)>/g)].map(
+			(m) => m[1],
 		);
+
+		const missingSlots =
+			totalExpectedWinners > existingWinnerIds.length
+				? totalExpectedWinners - existingWinnerIds.length
+				: 0;
+		const keepExisting = missingSlots > 0;
+		const winnersCount =
+			missingSlots > 0 ? missingSlots : existingWinnerIds.length || 1;
+
 		const hostMatch = desc.match(/\*\*Hosted by:\*\* (.+)/);
 		const hostText = hostMatch?.[1] ?? 'Unknown';
 		const endsMatch = desc.match(/\*\*Ends:\*\* (.+)/);
@@ -108,7 +129,7 @@ module.exports = {
 		const reaction = giveawayMessage.reactions.cache.get('🎉');
 		let participantIds = [];
 		if (reaction) {
-			const users = await reaction.users.fetch();
+			const users = await fetchAllReactionUsers(reaction);
 			participantIds = users
 				.filter((u) => u.id !== interaction.client.user.id)
 				.filter((u) => !existingWinnerIds.includes(u.id))
@@ -136,6 +157,9 @@ module.exports = {
 		);
 
 		if (winners.length === 0) {
+			await channel.send(
+				'❌ **Reroll failed:** No eligible participants remaining.',
+			);
 			await interaction.editReply('No eligible participants found.');
 			return;
 		}
@@ -151,6 +175,10 @@ module.exports = {
 				.join(', ')}! You won **${winPrizeText}**!${reasonText}`,
 		);
 
+		const finalWinners = keepExisting
+			? [...existingWinnerIds, ...winners]
+			: winners;
+
 		const updatedLines = [
 			prizeDisplay.includes('\n') || prizeDisplay.startsWith('- ')
 				? `**Prize:**\n${prizeDisplay}`
@@ -158,7 +186,7 @@ module.exports = {
 		];
 		if (description) updatedLines.push(`**Description:** ${description}`);
 		updatedLines.push(
-			`**Winners:** ${winners.map((id) => `<@${id}>`).join(', ')}`,
+			`**Winners:** ${finalWinners.map((id) => `<@${id}>`).join(', ')}`,
 		);
 		if (requiredServerLine) {
 			updatedLines.push(`**Required Server(s):** ${requiredServerLine}`);

@@ -27,6 +27,23 @@ function loadGiveaways() {
 	}
 }
 
+async function fetchAllReactionUsers(reaction) {
+	const allUsers = new Map();
+	let after;
+	while (true) {
+		const options = { limit: 100 };
+		if (after) options.after = after;
+		const batch = await reaction.users.fetch(options);
+		if (batch.size === 0) break;
+		for (const [id, user] of batch) {
+			allUsers.set(id, user);
+		}
+		if (batch.size < 100) break;
+		after = batch.last().id;
+	}
+	return [...allUsers.values()];
+}
+
 async function getMissingGuilds(client, guildIds, userId) {
 	const uniqueIds = [...new Set(guildIds.filter(Boolean))];
 	const missing = [];
@@ -149,7 +166,12 @@ async function syncLinkedGiveaways(client, code) {
 			const info = guildMap.get(g.guildId);
 			const name = info?.name ?? g.guildName ?? 'Server';
 			const inviteUrl = g.inviteUrl ?? info?.inviteUrl ?? null;
-			return formatLinkedPrizeEntry(name, inviteUrl, g.winnersCount ?? 1, g.prize);
+			return formatLinkedPrizeEntry(
+				name,
+				inviteUrl,
+				g.winnersCount ?? 1,
+				g.prize,
+			);
 		})
 		.join('\n');
 
@@ -480,11 +502,11 @@ async function endGiveaway(client, channelId, messageId) {
 				: [];
 
 			const allRequiredGuildIds = [
-				...new Set([
-					channel.guildId,
-					...linkedGuildIds,
-					...parsedGuildIds,
-				].filter(Boolean)),
+				...new Set(
+					[channel.guildId, ...linkedGuildIds, ...parsedGuildIds].filter(
+						Boolean,
+					),
+				),
 			];
 
 			// Get 🎉 reaction users (excluding bot and users who already won in another server with the same code)
@@ -492,7 +514,7 @@ async function endGiveaway(client, channelId, messageId) {
 			const alreadyWon = code ? wonUsersByCode.get(code) : null;
 			let participantIds = [];
 			if (reaction) {
-				const users = await reaction.users.fetch();
+				const users = await fetchAllReactionUsers(reaction);
 				participantIds = users
 					.filter((u) => u.id !== client.user.id)
 					.filter((u) => !alreadyWon?.has(u.id))
@@ -564,7 +586,10 @@ async function endGiveaway(client, channelId, messageId) {
 		const next = prev.then(run, run);
 		codeEndQueues.set(code, next);
 		await next;
-		if (codeEndQueues.get(code) === next && getLinkedGiveaways(code).length === 0) {
+		if (
+			codeEndQueues.get(code) === next &&
+			getLinkedGiveaways(code).length === 0
+		) {
 			codeEndQueues.delete(code);
 			wonUsersByCode.delete(code);
 		}
@@ -695,6 +720,6 @@ module.exports = {
 	isGiveawayAccessible,
 	initGiveawayCron,
 	getMissingGuilds,
-	getRequiredGuildIds,
 	pickEligibleWinners,
+	fetchAllReactionUsers,
 };
